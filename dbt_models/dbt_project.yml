@@ -1,0 +1,47 @@
+name: finstream_dbt
+version: "1.7.0"
+config-version: 2
+
+profile: finstream_snowflake
+
+model-paths:     ["models"]
+analysis-paths:  ["analyses"]
+test-paths:      ["tests"]
+seed-paths:      ["seeds"]
+macro-paths:     ["macros"]
+snapshot-paths:  ["snapshots"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  finstream_dbt:
+    bronze:
+      +materialized: incremental
+      +schema: BRONZE
+      +on_schema_change: sync_all_columns
+      +tags: ["bronze", "raw"]
+
+    silver:
+      +materialized: incremental
+      +schema: SILVER
+      +incremental_strategy: merge
+      +unique_key: transaction_id
+      +tags: ["silver", "cleansed"]
+
+    gold:
+      +materialized: table
+      +schema: GOLD
+      +tags: ["gold", "serving"]
+      +post-hook:
+        - "{{ optimize_clustering(this) }}"
+
+vars:
+  finstream_db:            "FINSTREAM"
+  bronze_schema:           "BRONZE"
+  silver_schema:           "SILVER"
+  gold_schema:             "GOLD"
+  lookback_days:           7
+  risk_high_threshold:     0.5
+  risk_critical_threshold: 0.75
+  sla_latency_threshold_ms: 5000

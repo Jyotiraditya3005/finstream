@@ -1,0 +1,44 @@
+groups:
+  - name: finstream_pipeline
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumer_group_lag > 100000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag is high ({{ $value }} messages)"
+          description: "Consumer group lag exceeds 100K — Spark may be falling behind"
+
+      - alert: BronzeDataStale
+        expr: time() - finstream_bronze_last_record_ts > 900
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bronze layer data is stale (>15 min)"
+          description: "No new records in Bronze Delta table for over 15 minutes"
+
+      - alert: APILatencyHigh
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 1.0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency > 1s"
+
+      - alert: SparkJobFailed
+        expr: spark_streaming_query_active == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Spark Structured Streaming job is not running"
+
+      - alert: DLQRecordsHigh
+        expr: finstream_dlq_record_count > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DLQ has >1000 records — schema validation failures increasing"

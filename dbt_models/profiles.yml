@@ -1,0 +1,34 @@
+finstream_snowflake:
+  target: prod
+  outputs:
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: FINSTREAM_TRANSFORMER
+      database: FINSTREAM
+      warehouse: FINSTREAM_WH
+      schema: BRONZE
+      threads: 8
+      query_tag: finstream-dbt
+      connect_retries: 3
+      connect_timeout: 60
+      client_session_keep_alive: false
+
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: FINSTREAM_DEV
+      database: FINSTREAM_DEV
+      warehouse: FINSTREAM_DEV_WH
+      schema: BRONZE
+      threads: 4
+      query_tag: finstream-dbt-dev
+
+    ci:
+      type: duckdb          # local DuckDB for fast CI compilation checks
+      path: /tmp/finstream_ci.duckdb
+      threads: 2

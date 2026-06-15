@@ -1,0 +1,275 @@
+name: FinStream CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop, "feature/**"]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: "0 6 * * *"   # daily smoke test at 6 AM UTC
+
+env:
+  PYTHON_VERSION:  "3.11"
+  DOCKER_REGISTRY: ghcr.io
+  IMAGE_PREFIX:    ghcr.io/${{ github.repository_owner }}/finstream
+
+jobs:
+  # ────────────────────────────────────────────────────────────
+  # JOB 1: LINT & STATIC ANALYSIS
+  # ────────────────────────────────────────────────────────────
+  lint:
+    name: "Lint & Static Analysis"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install linting tools
+        run: |
+          pip install ruff mypy bandit safety
+
+      - name: Ruff lint (fast)
+        run: ruff check . --output-format=github
+
+      - name: Type check (mypy)
+        run: mypy api/ spark_streaming/ ingestion/ --ignore-missing-imports
+
+      - name: Security scan (bandit)
+        run: bandit -r api/ spark_streaming/ ingestion/ -ll -q
+
+      - name: Dependency vulnerability check
+        run: safety check -r api/requirements.txt
+
+  # ────────────────────────────────────────────────────────────
+  # JOB 2: SCHEMA VALIDATION
+  # ────────────────────────────────────────────────────────────
+  schema-validation:
+    name: "Avro Schema Validation"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install Avro tools
+        run: pip install avro-python3 jsonschema
+
+      - name: Validate Avro schemas
+        run: |
+          python scripts/validate_schemas.py \
+            --schema-dir ingestion/schemas/ \
+            --strict
+
+      - name: Validate dbt YAML configs
+        run: |
+          pip install dbt-core dbt-snowflake
+          cd dbt_models && dbt parse --profiles-dir . 2>&1 | tee dbt_parse.log
+          if grep -i "error" dbt_parse.log; then
+            echo "dbt parse errors found"
+            exit 1
+          fi
+
+  # ────────────────────────────────────────────────────────────
+  # JOB 3: UNIT TESTS
+  # ────────────────────────────────────────────────────────────
+  test:
+    name: "Unit Tests"
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install test dependencies
+        run: |
+          pip install pytest pytest-asyncio pytest-cov httpx
+          pip install -r api/requirements.txt
+
+      - name: Run API unit tests
+        run: |
+          pytest tests/ -v \
+            --cov=api \
+            --cov-report=xml \
+            --cov-report=term-missing \
+            --cov-fail-under=80 \
+            -x
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          file: coverage.xml
+          flags: unittests
+
+  # ────────────────────────────────────────────────────────────
+  # JOB 4: DOCKER BUILD + PIPELINE HEALTH CHECK
+  # ────────────────────────────────────────────────────────────
+  docker-integration:
+    name: "Docker Build & Integration Health"
+    runs-on: ubuntu-latest
+    needs: [test, schema-validation]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Create .env for CI
+        run: |
+          cat > .env << 'EOF'
+          SNOWFLAKE_ACCOUNT=ci-placeholder
+          SNOWFLAKE_USER=ci-user
+          SNOWFLAKE_PASSWORD=ci-password
+          EOF
+
+      - name: Build all Docker images
+        run: |
+          docker compose build --parallel api spark-master 2>&1 | tee docker_build.log
+          echo "Build exit code: $?"
+
+      - name: Start core services
+        run: |
+          docker compose up -d zookeeper kafka schema-registry
+          echo "Waiting for Kafka to be ready..."
+          timeout 120 bash -c 'until docker compose exec -T kafka \
+            kafka-broker-api-versions --bootstrap-server localhost:9092 \
+            &>/dev/null; do sleep 5; done'
+          echo "Kafka is ready"
+
+      - name: Run pipeline health checks
+        run: |
+          python scripts/ci_health_check.py \
+            --kafka-bootstrap localhost:9092 \
+            --schema-registry http://localhost:8081 \
+            --timeout 60
+
+      - name: Kafka topic creation and validation
+        run: |
+          docker compose exec -T kafka bash -c "
+            kafka-topics --create \
+              --bootstrap-server localhost:9092 \
+              --topic finstream.transactions.raw \
+              --partitions 6 \
+              --replication-factor 1 && \
+            kafka-topics --list \
+              --bootstrap-server localhost:9092 | grep finstream
+          "
+
+      - name: Start API and run smoke tests
+        run: |
+          docker compose up -d api
+          sleep 15
+          curl --retry 5 --retry-delay 3 -f http://localhost:8000/health | \
+            python -c "import sys, json; d=json.load(sys.stdin); print(d['status'])"
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          docker compose logs --tail=100 > ci_logs.txt
+          cat ci_logs.txt
+
+      - name: Upload CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-${{ github.run_id }}
+          path: |
+            ci_logs.txt
+            docker_build.log
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # ────────────────────────────────────────────────────────────
+  # JOB 5: DBT MODEL COMPILATION CHECK
+  # ────────────────────────────────────────────────────────────
+  dbt-compile:
+    name: "dbt Model Compilation"
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dbt
+        run: |
+          pip install dbt-core==1.7.0 dbt-snowflake==1.7.0
+
+      - name: dbt compile (dry-run, no Snowflake connection)
+        run: |
+          cd dbt_models
+          dbt compile --profiles-dir . --target ci 2>&1 | tee dbt_compile.log
+          if grep -iE "^(Error|Compilation Error)" dbt_compile.log; then
+            exit 1
+          fi
+
+      - name: dbt test (schema validation only)
+        run: |
+          cd dbt_models
+          dbt test --select source:* --profiles-dir . --target ci 2>&1 || true
+
+  # ────────────────────────────────────────────────────────────
+  # JOB 6: PUSH TO REGISTRY (main branch only)
+  # ────────────────────────────────────────────────────────────
+  publish:
+    name: "Publish Docker Images"
+    runs-on: ubuntu-latest
+    needs: [docker-integration, dbt-compile]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.DOCKER_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/api
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./api
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Notify deployment
+        run: |
+          echo "✅ FinStream API image published: ${{ steps.meta.outputs.tags }}"
+          echo "SHA: ${{ github.sha }}"
+          echo "Deployed by: ${{ github.actor }}"

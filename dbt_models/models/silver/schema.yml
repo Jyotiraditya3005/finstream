@@ -1,0 +1,203 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: FINSTREAM
+    schema: BRONZE
+    description: "Raw financial events ingested from Kafka via Spark"
+    freshness:
+      warn_after:  {count: 10, period: minute}
+      error_after: {count: 30, period: minute}
+    loaded_at_field: ingestion_dt
+    tables:
+      - name: raw_transactions
+        description: "Raw transaction events from Kafka, written by Spark Bronze job"
+        columns:
+          - name: transaction_id
+            description: "UUID primary key"
+            tests:
+              - not_null
+              - unique
+          - name: user_id
+            tests: [not_null]
+          - name: account_id
+            tests: [not_null]
+          - name: amount
+            tests:
+              - not_null
+              - dbt_utils.accepted_range:
+                  min_value: 0
+                  inclusive: false
+          - name: currency
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["USD", "EUR", "GBP", "INR", "JPY", "AUD", "CAD"]
+          - name: transaction_type
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["PURCHASE", "TRANSFER", "WITHDRAWAL", "DEPOSIT", "REFUND"]
+          - name: status
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["PENDING", "COMPLETED", "FAILED", "REVERSED"]
+          - name: event_timestamp
+            tests: [not_null]
+          - name: kafka_ingestion_ts
+            tests: [not_null]
+
+models:
+  - name: silver_transactions
+    description: >
+      Cleansed, deduplicated, and enriched financial transactions.
+      Normalises currency to USD, computes composite risk scores,
+      and adds temporal/behavioural features. Partitioned by
+      processing_date and risk_tier for optimal query performance.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: transaction_id
+        description: "UUID — primary key, deduplicated"
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: unique
+        tests:
+          - not_null
+          - unique
+
+      - name: user_id
+        data_type: varchar
+        tests: [not_null]
+
+      - name: account_id
+        data_type: varchar
+        tests: [not_null]
+
+      - name: amount
+        data_type: float
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+
+      - name: amount_usd
+        data_type: float
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+
+      - name: currency
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["USD", "EUR", "GBP", "INR", "JPY", "AUD", "CAD"]
+
+      - name: fx_rate_to_usd
+        data_type: float
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+
+      - name: transaction_type
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["PURCHASE", "TRANSFER", "WITHDRAWAL", "DEPOSIT", "REFUND"]
+
+      - name: channel
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["ONLINE", "POS", "ATM", "WIRE", "ACH"]
+
+      - name: status
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["PENDING", "COMPLETED", "FAILED", "REVERSED"]
+
+      - name: composite_risk_score
+        data_type: float
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+
+      - name: risk_tier
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+
+      - name: amount_tier
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["MICRO", "SMALL", "MEDIUM", "LARGE", "WHALE"]
+
+      - name: event_ts
+        data_type: timestamp_ntz
+        tests: [not_null]
+
+      - name: processing_date
+        data_type: date
+        tests: [not_null]
+
+      - name: silver_loaded_at
+        data_type: timestamp_ntz
+        tests: [not_null]
+
+      - name: dbt_run_id
+        data_type: varchar
+        tests: [not_null]
+
+  - name: gold_daily_transaction_summary
+    description: >
+      Daily aggregated transaction metrics per account — the primary
+      Gold layer mart powering the FastAPI serving layer and Snowflake
+      dashboards. Optimised for sub-second queries on 50M+ row datasets.
+    columns:
+      - name: summary_id
+        tests: [not_null, unique]
+      - name: account_id
+        tests: [not_null]
+      - name: summary_date
+        tests: [not_null]
+      - name: total_transaction_volume_usd
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+      - name: transaction_count
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+
+  - name: gold_risk_dashboard
+    description: "Real-time risk metrics per account for fraud monitoring"
+    columns:
+      - name: account_id
+        tests: [not_null, unique]
+      - name: risk_tier
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
