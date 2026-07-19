@@ -7,13 +7,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
-from airflow.models import Variable
 from airflow.operators.bash import BashOperator
-from airflow.operators.python import PythonOperator, BranchPythonOperator
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 from airflow.providers.http.sensors.http import HttpSensor
 from airflow.utils.trigger_rule import TriggerRule
@@ -245,7 +242,6 @@ Auto-retries 3x with exponential backoff. SLA alerts fire to data-alerts@finstre
     @task(task_id="emit_pipeline_metrics", trigger_rule=TriggerRule.ALL_DONE)
     def emit_pipeline_metrics(**context):
         """Log pipeline run summary for monitoring."""
-        ti      = context["task_instance"]
         run_id  = context["run_id"]
         dag_run = context["dag_run"]
 

@@ -11,7 +11,7 @@ from functools import lru_cache
 from typing import Optional, List
 
 import snowflake.connector
-from fastapi import FastAPI, HTTPException, Query, Depends, status
+from fastapi import FastAPI, HTTPException, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -131,25 +131,58 @@ class SnowflakePool:
 # MODELS
 # ──────────────────────────────────────────────
 class HealthResponse(BaseModel):
-    status: str; version: str; timestamp: str; services: dict
+    status: str
+    version: str
+    timestamp: str
+    services: dict
+
 
 class DailyMetrics(BaseModel):
-    account_id: str; summary_date: date; transaction_count: int
-    total_volume_usd: float; avg_transaction_usd: float; max_transaction_usd: float
-    purchase_count: int; transfer_count: int; withdrawal_count: int
-    avg_risk_score: float; max_risk_score: float; elevated_risk_count: int
-    critical_risk_count: int; elevated_risk_volume_usd: float
-    unique_merchants: int; unique_countries: int; weekend_txn_count: int
-    txn_velocity_per_hour: float; gold_loaded_at: Optional[datetime]
+    account_id: str
+    summary_date: date
+    transaction_count: int
+
+    total_volume_usd: float
+    avg_transaction_usd: float
+    max_transaction_usd: float
+
+    purchase_count: int
+    transfer_count: int
+    withdrawal_count: int
+
+    avg_risk_score: float
+    max_risk_score: float
+    elevated_risk_count: int
+
+    critical_risk_count: int
+    elevated_risk_volume_usd: float
+
+    unique_merchants: int
+    unique_countries: int
+    weekend_txn_count: int
+
+    txn_velocity_per_hour: float
+    gold_loaded_at: Optional[datetime]
 
 class RiskSummary(BaseModel):
-    account_id: str; risk_tier: str; avg_composite_score: float
-    critical_txn_count: int; high_risk_volume_usd: float
-    last_critical_txn_ts: Optional[datetime]; assessment_date: date
+    account_id: str
+    risk_tier: str
+    avg_composite_score: float
+
+    critical_txn_count: int
+    high_risk_volume_usd: float
+
+    last_critical_txn_ts: Optional[datetime]
+    assessment_date: date
 
 class PipelineHealth(BaseModel):
-    component: str; status: str; last_record_ts: Optional[str]
-    lag_minutes: Optional[float]; record_count: Optional[int]; details: Optional[dict]
+    component: str
+    status: str
+    last_record_ts: Optional[str]
+
+    lag_minutes: Optional[float]
+    record_count: Optional[int]
+    details: Optional[dict]
 
 # ──────────────────────────────────────────────
 # APP

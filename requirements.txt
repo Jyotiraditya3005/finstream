@@ -1,5 +1,5 @@
 confluent-kafka==2.3.0
-pyspark==3.5.0
+pyspark==3.4.2
 delta-spark==2.4.0
 apache-airflow==2.8.1
 apache-airflow-providers-apache-spark==4.7.1
@@ -11,7 +11,7 @@ pydantic==2.5.3
 pydantic-settings==2.1.0
 dbt-core==1.7.0
 dbt-snowflake==1.7.0
-avro-python3==1.11.3
+avro==1.11.3
 ruff==0.2.0
 mypy==1.8.0
 bandit==1.7.7
