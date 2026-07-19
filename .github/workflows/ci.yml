@@ -64,7 +64,7 @@ jobs:
         run: pip install avro-python3 jsonschema
 
       - name: Skip Avro schema validation
-         run: |
+        run: |
           echo "No Avro schema files found. Skipping schema validation."
 
       - name: Validate dbt YAML configs
